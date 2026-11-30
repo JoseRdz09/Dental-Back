@@ -2,7 +2,8 @@
 
 declare(strict_types=1);
 
-namespace App\Enums;
+namespace App\Http\Controllers\Api\Admin\Appointment\Enums;
+
 
 enum AppointmentStatus: string
 {
@@ -10,6 +11,7 @@ enum AppointmentStatus: string
     case Confirmed = 'Confirmada';
     case Completed = 'Completada';
     case Cancelled = 'Cancelada';
+    case NoShow = 'No asistió';
 
     public function isClosed(): bool
     {

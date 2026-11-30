@@ -3,16 +3,16 @@
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Route;
 use Illuminate\Validation\ValidationException;
-use App\Http\Controllers\Api\AuthController;
-use App\Http\Controllers\Api\AppointmentController;
-use App\Http\Controllers\Api\ClinicController;
-use App\Http\Controllers\Api\ClinicTeamController;
+use App\Http\Controllers\Api\Auth\AuthController;
+use App\Http\Controllers\Api\Admin\Appointment\AppointmentController;
+use App\Http\Controllers\Api\Owner\ClinicTeam\ClinicTeamController;
+use App\Http\Controllers\Api\Owner\Clinic\ClinicController;
 use App\Http\Controllers\Api\SettingsController;
-use App\Http\Controllers\Api\PatientController;
+use App\Http\Controllers\Api\Admin\Patient\PatientController;
 use App\Http\Controllers\Api\OrganizationController;
-use App\Http\Controllers\Api\TreatmentController;
-use App\Http\Controllers\Api\PaymentController;
-use App\Http\Controllers\Api\DashboardOwnerController;
+use App\Http\Controllers\Api\Owner\Treatment\TreatmentController;
+use App\Http\Controllers\Api\Admin\Payment\PaymentController;
+use App\Http\Controllers\Api\Owner\DashboardOwner\DashboardOwnerController;
 
 
 // Autenticación

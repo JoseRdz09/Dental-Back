@@ -1,15 +1,15 @@
 <?php
 declare(strict_types=1);
 
-namespace App\Http\Controllers\Api;
+namespace App\Http\Controllers\Api\Admin\Appointment;
 
-use App\Enums\AppointmentStatus;
+use App\Http\Controllers\Api\Admin\Appointment\Enums\AppointmentStatus;
 use App\Http\Controllers\Controller;
 use App\Models\Appointment;
 use App\Models\Clinic;
 use App\Models\Patient;
 use App\Models\Treatment;
-use App\Services\PaymentService;
+use App\Http\Controllers\Api\Admin\Payment\Services\PaymentService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Carbon;

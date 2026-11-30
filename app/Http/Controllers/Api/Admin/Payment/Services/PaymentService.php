@@ -1,9 +1,9 @@
 <?php
 declare(strict_types=1);
 
-namespace App\Services;
+namespace App\Http\Controllers\Api\Admin\Payment\Services;
 
-use App\Enums\AppointmentStatus;
+use App\Http\Controllers\Api\Admin\Appointment\Enums\AppointmentStatus;
 use App\Models\Appointment;
 use App\Models\Payment;
 use Illuminate\Support\Collection;
