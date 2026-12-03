@@ -13,6 +13,7 @@ use App\Http\Controllers\Api\OrganizationController;
 use App\Http\Controllers\Api\Owner\Treatment\TreatmentController;
 use App\Http\Controllers\Api\Admin\Payment\PaymentController;
 use App\Http\Controllers\Api\Owner\DashboardOwner\DashboardOwnerController;
+use App\Http\Controllers\Api\Admin\FollowUp\FollowupController;
 
 
 // Autenticación
@@ -157,6 +158,28 @@ Route::middleware('auth:sanctum')->group(function () {
         Route::get('/clinics', [DashboardOwnerController::class, 'clinics']);
         Route::get('/stats',   [DashboardOwnerController::class, 'stats']);
         Route::get('/team',    [DashboardOwnerController::class, 'team']);
+    });
+
+    Route::middleware('auth:sanctum')->prefix('followups')->group(function () {
+    Route::get('/summary', [FollowupController::class, 'summary']);
+
+    // Pacientes que necesitan contacto
+    Route::get('/pending', [FollowupController::class, 'pending']);
+
+    // Contactos realizados
+    Route::get('/contacted', [FollowupController::class, 'contacted']);
+
+    // Próximos contactos
+    Route::get('/upcoming', [FollowupController::class, 'upcoming']);
+
+    // Historial individual
+    Route::get(
+        '/patients/{patientId}/history',
+        [FollowupController::class, 'history']
+    );
+
+    // Registrar seguimiento
+    Route::post('/', [FollowupController::class, 'store']);
     });
 
 

@@ -182,7 +182,8 @@ class AppointmentController extends Controller
 
     /**
      * Buscar pacientes activos (máximo 10).
-     * Requiere PostgreSQL con la extensión pg_trgm.
+     * Ignora mayúsculas, minúsculas y acentos.
+     * Requiere PostgreSQL con unaccent y pg_trgm.
      */
     public function searchPatients(Request $request, int $clinicId): JsonResponse
     {
@@ -193,21 +194,38 @@ class AppointmentController extends Controller
         $clinic = $this->authorizedClinic($request, $clinicId);
 
         $search = trim($validated['q']);
+
+        // Escapar comodines para realizar una búsqueda literal.
         $contains = '%' . addcslashes($search, '%_\\') . '%';
-        $fullName = "(first_name || ' ' || last_name)";
+
+        // Normalización de nombre y apellidos.
+        $normalizedName = "unaccent(lower(first_name || ' ' || last_name))";
 
         $patients = Patient::query()
             ->where('clinic_id', $clinic->id)
             ->where('status', 'active')
             ->whereNull('deleted_at')
-            ->whereRaw("$fullName ILIKE ?", [$contains])
-            ->orderByRaw("similarity($fullName, ?) DESC", [$search])
+
+            // Buscar ignorando acentos y mayúsculas.
+            ->whereRaw(
+                "$normalizedName LIKE unaccent(lower(?))",
+                [$contains]
+            )
+
+            // Ordenar por similitud, también ignorando acentos.
+            ->orderByRaw(
+                "similarity($normalizedName, unaccent(lower(?))) DESC",
+                [$search]
+            )
+
             ->orderBy('first_name')
             ->orderBy('last_name')
             ->limit(10)
             ->get(['id', 'first_name', 'last_name']);
 
-        return response()->json(['data' => $patients]);
+        return response()->json([
+            'data' => $patients,
+        ]);
     }
 
     /**
