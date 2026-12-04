@@ -14,6 +14,8 @@ use App\Http\Controllers\Api\Owner\Treatment\TreatmentController;
 use App\Http\Controllers\Api\Admin\Payment\PaymentController;
 use App\Http\Controllers\Api\Owner\DashboardOwner\DashboardOwnerController;
 use App\Http\Controllers\Api\Admin\FollowUp\FollowupController;
+use App\Http\Controllers\Api\Admin\Notification\NotificationController;
+use App\Http\Controllers\Api\Admin\WhatsApp\WhatsAppController;
 
 
 // Autenticación
@@ -181,6 +183,26 @@ Route::middleware('auth:sanctum')->group(function () {
     // Registrar seguimiento
     Route::post('/', [FollowupController::class, 'store']);
     });
+
+    //Whatsapp seguimiento
+    Route::prefix('admin/whatsapp')->group(function () {
+        Route::get('templates', [WhatsAppController::class, 'templates']);
+        Route::post('link', [WhatsAppController::class, 'link']);
+    });
+
+    //Whatsapp Notificaciones
+    Route::prefix('admin/notifications')->group(function () {
+        Route::get('summary', [NotificationController::class, 'summary']);
+        Route::get('confirmations', [NotificationController::class, 'confirmations']);
+        Route::get('reminders', [NotificationController::class, 'reminders']);   // ?window=tomorrow|upcoming
+        Route::get('unconfirmed', [NotificationController::class, 'unconfirmed']);
+    });
+    Route::prefix('admin/whatsapp')->group(function () {
+    Route::get('templates', [WhatsAppController::class, 'templates']);
+    Route::post('link', [WhatsAppController::class, 'link'])->middleware('throttle:60,1');
+});
+
+
 
 
 });

@@ -76,4 +76,10 @@ class Appointment extends Model
     {
         return $this->hasMany(Payment::class, 'appointment_id');
     }
+
+    //Whatsapp
+    public function whatsappLogs(): HasMany
+        {
+            return $this->hasMany(WhatsappMessageLog::class);
+        }
 }
