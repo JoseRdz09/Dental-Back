@@ -6,6 +6,7 @@ namespace App\Http\Controllers\Api\Admin\Notification;
 use App\Http\Controllers\Api\Admin\Appointment\Enums\AppointmentStatus;
 use App\Http\Controllers\Api\Admin\Concerns\ResolvesClinic;
 use App\Http\Controllers\Api\Admin\WhatsApp\Services\WhatsAppMessageBuilder;
+use App\Http\Controllers\Api\Admin\Appointment\Enums\AppointmentStatus as Status;
 use App\Http\Controllers\Controller;
 use App\Models\Appointment;
 use App\Models\Clinic;
@@ -19,12 +20,26 @@ class NotificationController extends Controller
 {
     use ResolvesClinic;
 
-    /** Solo se consideran citas dentro de este horizonte (usa el índice y evita ruido). */
+    /** Citas futuras: solo dentro de este horizonte (usa el índice y evita ruido). */
     private const HORIZON_DAYS = 30;
+
+    /** Citas pasadas (completadas / canceladas): cuántos días hacia atrás. */
+    private const PAST_DAYS = 7;
 
     private const DEFAULT_REMINDER_HOURS = 3;
 
     private const URGENT_MINUTES = 24 * 60;
+
+    /**
+     * Pestaña => estado de la cita, categoría del mensaje (la que se guarda en
+     * el log de WhatsApp), rango de fechas y orden.
+     */
+    private const TABS = [
+        'pending'   => ['status' => Status::Pending,   'category' => 'confirmation', 'range' => 'future', 'order' => 'asc'],
+        'confirmed' => ['status' => Status::Confirmed, 'category' => 'reminder',     'range' => 'future', 'order' => 'asc'],
+        'completed' => ['status' => Status::Completed, 'category' => 'thank_you',    'range' => 'past',   'order' => 'desc'],
+        'cancelled' => ['status' => Status::Cancelled, 'category' => 'reschedule',   'range' => 'any',    'order' => 'desc'],
+    ];
 
     public function __construct(private readonly WhatsAppMessageBuilder $whatsapp)
     {
@@ -35,162 +50,108 @@ class NotificationController extends Controller
      | ===================================================================== */
 
     /**
-     * Contadores para los badges / pestañas del módulo.
+     * Contadores para los badges de las pestañas.
      */
     public function summary(Request $request): JsonResponse
     {
         $clinic = $this->clinic($request);
-
-        $params = $request->validate([
-            'hours' => ['nullable', 'integer', 'min:1', 'max:24'],
-        ]);
-
         $now = CarbonImmutable::now()->utc();
-        $hours = (int) ($params['hours'] ?? self::DEFAULT_REMINDER_HOURS);
 
-        return response()->json([
-            'data' => [
-                'confirmations' => $this->confirmationsQuery($clinic, $now)->count(),
-                'reminders_tomorrow' => $this->remindersQuery($clinic, $now, 'tomorrow', $hours, true)->count(),
-                'reminders_upcoming' => $this->remindersQuery($clinic, $now, 'upcoming', $hours, true)->count(),
-                'unconfirmed' => $this->unconfirmedQuery($clinic, $now, null)->count(),
-            ],
-        ]);
+        $data = [];
+        foreach (array_keys(self::TABS) as $tab) {
+            $data[$tab] = $this->tabQuery($clinic, $now, $tab, onlyUnsent: true)->count();
+        }
+
+        return response()->json(['data' => $data]);
     }
 
     /**
-     * 1. Citas pendientes a las que aún no se les pide confirmación.
-     */
-    public function confirmations(Request $request): JsonResponse
-    {
-        $clinic = $this->clinic($request);
-        $params = $request->validate($this->paginationRules());
-        $now = CarbonImmutable::now()->utc();
-
-        return $this->respond($this->confirmationsQuery($clinic, $now), $clinic, $now, $params);
-    }
-
-    /**
-     * 2. Recordatorios de citas confirmadas.
+     * Lista de citas de una pestaña: pending | confirmed | completed | cancelled.
      *
-     * window = tomorrow | upcoming (próximas `hours` horas)
-     * only_unsent = true (por defecto) oculta las que ya tienen recordatorio.
+     * only_unsent (default true): oculta las que ya recibieron el mensaje de la pestaña.
+     * window (solo confirmed):    all | tomorrow | upcoming (próximas `hours` horas).
      */
-    public function reminders(Request $request): JsonResponse
+    public function index(Request $request, string $tab): JsonResponse
     {
+        abort_unless(isset(self::TABS[$tab]), 404);
+
         $clinic = $this->clinic($request);
+
+        // La query string llega como texto ("true"/"false"); la regla `boolean`
+        // de Laravel solo acepta true/false/1/0, así que se normaliza antes.
+        if ($request->has('only_unsent')) {
+            $request->merge([
+                'only_unsent' => filter_var(
+                    $request->input('only_unsent'),
+                    FILTER_VALIDATE_BOOLEAN,
+                    FILTER_NULL_ON_FAILURE
+                ),
+            ]);
+        }
 
         $params = $request->validate([
             ...$this->paginationRules(),
-            'window' => ['required', 'in:tomorrow,upcoming'],
-            'hours' => ['nullable', 'integer', 'min:1', 'max:24'],
             'only_unsent' => ['nullable', 'boolean'],
+            'window'      => ['nullable', 'in:all,tomorrow,upcoming'],
+            'hours'       => ['nullable', 'integer', 'min:1', 'max:24'],
         ]);
 
         $now = CarbonImmutable::now()->utc();
 
-        $query = $this->remindersQuery(
+        $query = $this->tabQuery(
             $clinic,
             $now,
-            $params['window'],
-            (int) ($params['hours'] ?? self::DEFAULT_REMINDER_HOURS),
-            $request->boolean('only_unsent', true),
+            $tab,
+            onlyUnsent: (bool) ($params['only_unsent'] ?? true),
+            window: $params['window'] ?? 'all',
+            hours: (int) ($params['hours'] ?? self::DEFAULT_REMINDER_HOURS),
         );
 
-        return $this->respond($query, $clinic, $now, $params);
-    }
-
-    /**
-     * 3. Citas pendientes que ya fueron contactadas y siguen sin confirmar.
-     *
-     * within_hours (opcional): solo las que empiezan en las próximas N horas.
-     */
-    public function unconfirmed(Request $request): JsonResponse
-    {
-        $clinic = $this->clinic($request);
-
-        $params = $request->validate([
-            ...$this->paginationRules(),
-            'within_hours' => ['nullable', 'integer', 'min:1', 'max:720'],
-        ]);
-
-        $now = CarbonImmutable::now()->utc();
-
-        $query = $this->unconfirmedQuery(
-            $clinic,
-            $now,
-            isset($params['within_hours']) ? (int) $params['within_hours'] : null,
-        );
-
-        return $this->respond($query, $clinic, $now, $params);
+        return $this->respond($query, $clinic, $now, $params, $tab);
     }
 
     /* =====================================================================
-     |  CONSULTAS (una sola definición por sección, usada por lista y contador)
+     |  CONSULTA (una sola definición, usada por la lista y por los contadores)
      | ===================================================================== */
 
-    private function baseQuery(Clinic $clinic, AppointmentStatus $status, CarbonImmutable $now): Builder
-    {
-        return Appointment::query()
-            ->where('clinic_id', $clinic->id)
-            ->where('status', $status->value)
-            ->where('start_at', '>', $now)
-            ->where('start_at', '<', $now->addDays(self::HORIZON_DAYS));
-    }
-
-    private function hasLog(Builder $query, string $category, bool $exists): Builder
-    {
-        $constraint = fn ($logs) => $logs->where('category', $category);
-
-        return $exists
-            ? $query->whereHas('whatsappLogs', $constraint)
-            : $query->whereDoesntHave('whatsappLogs', $constraint);
-    }
-
-    private function confirmationsQuery(Clinic $clinic, CarbonImmutable $now): Builder
-    {
-        return $this->hasLog(
-            $this->baseQuery($clinic, AppointmentStatus::Pending, $now),
-            'confirmation',
-            exists: false
-        );
-    }
-
-    private function unconfirmedQuery(Clinic $clinic, CarbonImmutable $now, ?int $withinHours): Builder
-    {
-        $query = $this->hasLog(
-            $this->baseQuery($clinic, AppointmentStatus::Pending, $now),
-            'confirmation',
-            exists: true
-        );
-
-        return $withinHours
-            ? $query->where('start_at', '<=', $now->addHours($withinHours))
-            : $query;
-    }
-
-    private function remindersQuery(
+    private function tabQuery(
         Clinic $clinic,
         CarbonImmutable $now,
-        string $window,
-        int $hours,
-        bool $onlyUnsent
+        string $tab,
+        bool $onlyUnsent,
+        string $window = 'all',
+        int $hours = self::DEFAULT_REMINDER_HOURS,
     ): Builder {
-        $query = $this->baseQuery($clinic, AppointmentStatus::Confirmed, $now);
+        $cfg = self::TABS[$tab];
 
-        if ($window === 'tomorrow') {
-            // "Mañana" según la zona horaria de la clínica.
-            $localNow = $now->setTimezone($this->clinicTimezone($clinic));
+        $query = Appointment::query()
+            ->where('clinic_id', $clinic->id)
+            ->where('status', $cfg['status']->value);
 
-            $query
-                ->where('start_at', '>=', $localNow->addDay()->startOfDay()->utc())
-                ->where('start_at', '<', $localNow->addDays(2)->startOfDay()->utc());
-        } else {
-            $query->where('start_at', '<=', $now->addHours($hours));
+        [$from, $to] = match ($cfg['range']) {
+            'future' => [$now, $now->addDays(self::HORIZON_DAYS)],
+            'past'   => [$now->subDays(self::PAST_DAYS), $now],
+            'any'    => [$now->subDays(self::PAST_DAYS), $now->addDays(self::HORIZON_DAYS)],
+        };
+
+        $query->where('start_at', '>=', $from)->where('start_at', '<=', $to);
+
+        // Filtro de periodo: solo aplica a las confirmadas (recordatorios).
+        if ($tab === 'confirmed') {
+            if ($window === 'tomorrow') {
+                // "Mañana" según la zona horaria de la clínica.
+                $localNow = $now->setTimezone($this->clinicTimezone($clinic));
+
+                $query
+                    ->where('start_at', '>=', $localNow->addDay()->startOfDay()->utc())
+                    ->where('start_at', '<', $localNow->addDays(2)->startOfDay()->utc());
+            } elseif ($window === 'upcoming') {
+                $query->where('start_at', '<=', $now->addHours($hours));
+            }
         }
 
         return $onlyUnsent
-            ? $this->hasLog($query, 'reminder', exists: false)
+            ? $query->whereDoesntHave('whatsappLogs', fn ($logs) => $logs->where('category', $cfg['category']))
             : $query;
     }
 
@@ -201,49 +162,56 @@ class NotificationController extends Controller
     private function paginationRules(): array
     {
         return [
-            'page' => ['nullable', 'integer', 'min:1'],
+            'page'     => ['nullable', 'integer', 'min:1'],
             'per_page' => ['nullable', 'integer', 'min:1', 'max:100'],
         ];
     }
 
-    private function respond(Builder $query, Clinic $clinic, CarbonImmutable $now, array $params): JsonResponse
-    {
+    private function respond(
+        Builder $query,
+        Clinic $clinic,
+        CarbonImmutable $now,
+        array $params,
+        string $tab
+    ): JsonResponse {
+        $cfg = self::TABS[$tab];
+        $category = $cfg['category'];
+        $byCategory = fn ($q) => $q->where('category', $category);
+
         $page = $query
             ->select(['id', 'clinic_id', 'patient_id', 'dentist_user_id', 'title', 'start_at', 'end_at', 'status'])
             ->with(['patient:id,first_name,last_name,phone', 'dentist:id,name'])
-            ->withCount([
-                'whatsappLogs as confirmation_contacts' => fn ($q) => $q->where('category', 'confirmation'),
-                'whatsappLogs as reminder_contacts' => fn ($q) => $q->where('category', 'reminder'),
-            ])
-            ->withMax('whatsappLogs as last_contacted_at', 'opened_at')
-            ->orderBy('start_at')
+            ->withCount(['whatsappLogs as contacts' => $byCategory])
+            ->withMax(['whatsappLogs as last_contact_at' => $byCategory], 'opened_at')
+            ->orderBy('start_at', $cfg['order'])
             ->paginate((int) ($params['per_page'] ?? 20));
 
         $countryCode = (string) ($clinic->phone_country_code ?? '52');
+        $timezone = $this->clinicTimezone($clinic);
 
-        $rows = $page->getCollection()->map(function (Appointment $a) use ($now, $countryCode) {
-            $minutes = (int) $now->diffInMinutes($a->start_at);
+        $rows = $page->getCollection()->map(function (Appointment $a) use ($now, $countryCode, $category) {
+            $minutes = (int) $now->diffInMinutes($a->start_at, false); // negativo = ya pasó
 
             return [
-                'appointment_id' => $a->id,
-                'status' => $a->status instanceof AppointmentStatus ? $a->status->value : $a->status,
-                'start_at' => $a->start_at->toIso8601String(),
-                'end_at' => $a->end_at->toIso8601String(),
-                'minutes_until' => $minutes,
-                'is_urgent' => $minutes <= self::URGENT_MINUTES,
-                'patient' => [
-                    'id' => $a->patient_id,
-                    'name' => $a->patient
+                'appointment_id'  => $a->id,
+                'status'          => $a->status instanceof AppointmentStatus ? $a->status->value : $a->status,
+                'category'        => $category,
+                'start_at'        => $a->start_at->toIso8601String(),
+                'end_at'          => $a->end_at->toIso8601String(),
+                'minutes_until'   => $minutes,
+                'is_urgent'       => $minutes >= 0 && $minutes <= self::URGENT_MINUTES,
+                'patient'         => [
+                    'id'           => $a->patient_id,
+                    'name'         => $a->patient
                         ? trim($a->patient->first_name . ' ' . $a->patient->last_name)
                         : null,
-                    'phone' => $a->patient?->phone,
+                    'phone'        => $a->patient?->phone,
                     'has_whatsapp' => $this->whatsapp->normalizePhone($a->patient?->phone, $countryCode) !== null,
                 ],
-                'dentist' => $a->dentist ? ['id' => $a->dentist->id, 'name' => $a->dentist->name] : null,
-                'confirmation_contacts' => (int) $a->confirmation_contacts,
-                'reminder_contacts' => (int) $a->reminder_contacts,
-                'last_contacted_at' => $a->last_contacted_at
-                    ? Carbon::parse($a->last_contacted_at)->toIso8601String()
+                'dentist'         => $a->dentist ? ['id' => $a->dentist->id, 'name' => $a->dentist->name] : null,
+                'contacts'        => (int) $a->contacts,
+                'last_contact_at' => $a->last_contact_at
+                    ? Carbon::parse($a->last_contact_at)->toIso8601String()
                     : null,
             ];
         });
@@ -252,10 +220,10 @@ class NotificationController extends Controller
             'data' => $rows,
             'meta' => [
                 'current_page' => $page->currentPage(),
-                'last_page' => $page->lastPage(),
-                'per_page' => $page->perPage(),
-                'total' => $page->total(),
-                'timezone' => $this->clinicTimezone($clinic),
+                'last_page'    => $page->lastPage(),
+                'per_page'     => $page->perPage(),
+                'total'        => $page->total(),
+                'timezone'     => $timezone,
             ],
         ]);
     }

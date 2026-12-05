@@ -109,7 +109,16 @@ class DashboardOwnerController extends Controller
         |--------------------------------------------------------------------------
         */
 
-        $income = $this->sumPayments($ranges);
+            // Ingresos del día seleccionado.
+            $dailyIncome = $this->sumPayments($ranges);
+
+            // Ingresos del mes al que pertenece la fecha seleccionada.
+            $monthlyRanges = $this->buildMonthlyRanges(
+                $clinics,
+                $validated['date']
+            );
+
+            $monthlyIncome = $this->sumPayments($monthlyRanges);
 
         /*
         |--------------------------------------------------------------------------
@@ -119,12 +128,17 @@ class DashboardOwnerController extends Controller
 
         return response()->json([
             'data' => [
-                'monthlyIncome' => $income,
+                'dailyIncome' => $dailyIncome,
+                'monthlyIncome' => $monthlyIncome,
+
                 'performance' => $performance,
                 'confirmedAppointments' => (int) $appointments->confirmed,
                 'pendingAppointments' => (int) $appointments->pending,
                 'completedAppointments' => $completed,
-                'todaySales' => $income,
+
+                // Se conserva por compatibilidad: representa las ventas del día.
+                'todaySales' => $dailyIncome,
+
                 'chart' => $this->chart($ranges),
             ],
         ]);
@@ -317,4 +331,33 @@ class DashboardOwnerController extends Controller
             $hours
         );
     }
+
+    /**
+     * Construye rangos del mes seleccionado por clínica,
+     * respetando la zona horaria de cada una.
+     */
+    private function buildMonthlyRanges(
+        Collection $clinics,
+        string $date
+    ): Collection {
+        $default = config('app.timezone', 'UTC');
+
+        return $clinics->map(function ($clinic) use ($date, $default) {
+            $tz = $clinic->timezone ?: $default;
+
+            $start = CarbonImmutable::createFromFormat(
+                '!Y-m-d',
+                $date,
+                $tz
+            )->startOfMonth();
+
+            return [
+                'clinic_id' => (int) $clinic->id,
+                'timezone' => $tz,
+                'start' => $start,
+                'end' => $start->addMonth(),
+            ];
+        })->values();
+    }
+    
 }

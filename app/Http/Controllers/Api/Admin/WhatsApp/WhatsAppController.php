@@ -20,7 +20,24 @@ class WhatsAppController extends Controller
 {
     use ResolvesClinic;
 
-    private const CATEGORIES = ['follow_up', 'reminder', 'confirmation', 'reactivation', 'payment', 'custom'];
+    private const CATEGORIES = [
+        'follow_up',
+        'reminder',
+        'confirmation',
+        'thank_you',
+        'reschedule',
+        'reactivation',
+        'payment',
+        'custom',
+    ];
+
+    /** categoría de la notificación => classification de la plantilla */
+    private const CLASSIFICATION_BY_CATEGORY = [
+        'confirmation' => 'pending',
+        'reminder'     => 'confirmed',
+        'thank_you'    => 'completed',
+        'reschedule'   => 'cancelled',
+    ];
 
     public function __construct(private readonly WhatsAppMessageBuilder $builder)
     {
@@ -42,9 +59,12 @@ class WhatsAppController extends Controller
             ->where('is_active', true)
             ->when($filters['category'] ?? null, fn ($q, $c) => $q->where('category', $c))
             ->orderBy('name')
-            ->get(['id', 'name', 'category','body']);
+            ->get(['id', 'name', 'category', 'classification', 'body']);
 
-        return response()->json(['data' => $templates, 'meta' => ['clinic_name' => $clinic->name],]);
+        return response()->json([
+            'data' => $templates,
+            'meta' => ['clinic_name' => $clinic->name],
+        ]);
     }
 
     /**
@@ -68,7 +88,7 @@ class WhatsAppController extends Controller
                     fn ($q) => $q->where('clinic_id', $clinic->id)->where('is_active', true)
                 ),
             ],
-            'category' => ['nullable', Rule::in(self::CATEGORIES)], // solo se usa sin plantilla
+            'category' => ['nullable', Rule::in(self::CATEGORIES)],
             'appointment_id' => [
                 'nullable', 'integer',
                 Rule::exists('appointments', 'id')->where(
@@ -87,17 +107,14 @@ class WhatsAppController extends Controller
             ]);
         }
 
-        $phone = $this->builder->normalizePhone($patient->phone);
+        $countryCode = (string) ($clinic->phone_country_code ?? '52');
+        $phone = $this->builder->normalizePhone($patient->phone, $countryCode);
 
         if (! $phone) {
             throw ValidationException::withMessages([
                 'patient_id' => ['El paciente no tiene un teléfono válido para WhatsApp.'],
             ]);
         }
-
-        $template = ! empty($data['template_id'])
-            ? WhatsappTemplate::query()->where('clinic_id', $clinic->id)->findOrFail($data['template_id'])
-            : null;
 
         $appointment = ! empty($data['appointment_id'])
             ? Appointment::query()
@@ -107,37 +124,68 @@ class WhatsAppController extends Controller
                 ->findOrFail($data['appointment_id'])
             : null;
 
+        $template = $this->resolveTemplate($clinic, $data, $appointment);
+
         // Sin plantilla = chat vacío, la recepcionista escribe a mano.
         $message = $template
             ? $this->builder->render($template->body, $this->variables($clinic, $patient, $appointment))
             : null;
 
         WhatsappMessageLog::create([
-            'clinic_id' => $clinic->id,
-            'patient_id' => $patient->id,
+            'clinic_id'      => $clinic->id,
+            'patient_id'     => $patient->id,
             'appointment_id' => $appointment?->id,
-            'template_id' => $template?->id,
-            'user_id' => $request->user()->id,
-            'phone' => $phone,
-            'message' => $message ?? '',
-            'opened_at' => now(),
-            'category' => $template?->category ?? ($data['category'] ?? 'follow_up'),
+            'template_id'    => $template?->id,
+            'user_id'        => $request->user()->id,
+            'phone'          => $phone,
+            'message'        => $message ?? '',
+            'opened_at'      => now(),
+            'category'       => $template?->category ?? ($data['category'] ?? 'follow_up'),
         ]);
 
         return response()->json([
             'data' => [
-                'url' => $this->builder->url($phone, $message),
+                'url'     => $this->builder->url($phone, $message),
                 'message' => $message,
             ],
         ]);
     }
 
+    /**
+     * 1) Si llega template_id, se usa esa plantilla.
+     * 2) Si no, pero hay cita y una categoría de notificación, se busca por
+     *    category + classification (evita elegir la plantilla equivocada).
+     * 3) Si no, null (chat vacío).
+     */
+    private function resolveTemplate(Clinic $clinic, array $data, ?Appointment $appointment): ?WhatsappTemplate
+    {
+        if (! empty($data['template_id'])) {
+            return WhatsappTemplate::query()
+                ->where('clinic_id', $clinic->id)
+                ->findOrFail($data['template_id']);
+        }
+
+        $category = $data['category'] ?? null;
+        $classification = $category ? (self::CLASSIFICATION_BY_CATEGORY[$category] ?? null) : null;
+
+        if (! $appointment || ! $classification) {
+            return null;
+        }
+
+        return WhatsappTemplate::query()
+            ->where('clinic_id', $clinic->id)
+            ->where('is_active', true)
+            ->where('category', $category)
+            ->where('classification', $classification)
+            ->first();
+    }
+
     private function variables(Clinic $clinic, Patient $patient, ?Appointment $appointment): array
     {
         $vars = [
-            'patient_name' => $patient->first_name,
+            'patient_name'      => $patient->first_name,
             'patient_full_name' => trim($patient->first_name . ' ' . $patient->last_name),
-            'clinic_name' => $clinic->name,
+            'clinic_name'       => $clinic->name,
         ];
 
         if ($appointment) {
@@ -148,11 +196,11 @@ class WhatsAppController extends Controller
             $time = $start->format('H:i');
 
             $vars += [
-                'date' => $date,
-                'time' => $time,
+                'date'             => $date,
+                'time'             => $time,
                 'appointment_date' => $date,
                 'appointment_time' => $time,
-                'dentist' => $appointment->dentist?->name ?? 'nuestro equipo',
+                'dentist'          => $appointment->dentist?->name ?? 'nuestro equipo',
             ];
         }
 
