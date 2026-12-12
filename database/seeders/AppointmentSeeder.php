@@ -3,7 +3,7 @@ declare(strict_types=1);
 
 namespace Database\Seeders;
 
-use App\Enums\AppointmentStatus;
+use App\Http\Controllers\Api\Admin\Appointment\Enums\AppointmentStatus;
 use Carbon\CarbonImmutable;
 use Illuminate\Database\Seeder;
 use Illuminate\Support\Facades\DB;

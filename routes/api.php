@@ -19,6 +19,8 @@ use App\Http\Controllers\Api\Admin\WhatsApp\WhatsAppController;
 use App\Http\Controllers\Api\Owner\Finance\ExpenseCategoryController;
 use App\Http\Controllers\Api\Owner\Finance\ExpenseController;
 use App\Http\Controllers\Api\Owner\Finance\FinanceOwnerController;
+use App\Http\Controllers\Api\Admin\Patient\RecordMedical\PatientRecordController;
+use App\Http\Controllers\Api\Admin\Prescription\PrescriptionController;
 
 
 // Autenticación
@@ -81,6 +83,7 @@ Route::middleware('auth:sanctum')->group(function () {
 
     // Patients
     Route::apiResource('patients', PatientController::class);
+    Route::get('patients/{patient}/record', [PatientRecordController::class, 'show']);
 
     // Treatments
     Route::prefix('clinics/{clinicId}/treatments')
@@ -162,5 +165,11 @@ Route::middleware('auth:sanctum')->group(function () {
         Route::put('categories/{id}', [ExpenseCategoryController::class, 'update']);
         Route::delete('categories/{id}', [ExpenseCategoryController::class, 'destroy']);
     });
+
+    //Recetas
+    Route::get('patients/{patient}/prescriptions', [PrescriptionController::class, 'index']);
+    Route::post('patients/{patient}/prescriptions', [PrescriptionController::class, 'store']);
+    Route::put('dentists/{userId}/profile', [\App\Http\Controllers\Api\Admin\Prescription\DentistProfileController::class, 'update']);
+    
 
 });
